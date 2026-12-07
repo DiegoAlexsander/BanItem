@@ -202,6 +202,13 @@ public enum BanAction {
     SMITH("smith"),
 
     /**
+     * When a player performs a left-click jab <i>(piercing attack)</i> with a spear.
+     * This also prevents the lunge enchantment impulse, which is applied by the jab.
+     * <p>Special data: none
+     */
+    STAB("stab"),
+
+    /**
      * When a player try to swap an item in hands.
      * Will check both offhand item and main hand item.
      * <p>Special data: none

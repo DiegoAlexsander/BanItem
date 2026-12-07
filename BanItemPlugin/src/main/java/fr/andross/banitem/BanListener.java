@@ -50,10 +50,16 @@ import org.bukkit.inventory.*;
 import org.bukkit.plugin.EventExecutor;
 import org.jetbrains.annotations.NotNull;
 
+import org.bukkit.scheduler.BukkitTask;
+
+import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * This class is used to register the required listeners.
@@ -71,6 +77,34 @@ public final class BanListener {
     private final Listener listener = new Listener() {
     };
     private int activated = 0;
+    private BukkitTask stabTask = null;
+    private Runnable stabPacketHook = null;
+    private int stabTicks = 0;
+
+    /**
+     * Cached result of the full (player) stab ban check.
+     */
+    private static final class StabCache {
+        private final ItemStack item;
+        private final boolean banned;
+        private final int expireTick;
+
+        private StabCache(final ItemStack item, final boolean banned, final int expireTick) {
+            this.item = item;
+            this.banned = banned;
+            this.expireTick = expireTick;
+        }
+    }
+
+    /**
+     * Check if the item is a spear (piercing weapon).
+     *
+     * @param item the item
+     * @return true if the item is a spear
+     */
+    private static boolean isSpear(final ItemStack item) {
+        return !Utils.isNullOrAir(item) && item.getType().name().endsWith("_SPEAR");
+    }
 
     BanListener(@NotNull final BanItem plugin) {
         this.plugin = plugin;
@@ -90,6 +124,14 @@ public final class BanListener {
         final boolean whitelist = !db.getWhitelist().isEmpty();
         final boolean all = blacklist.size() == BanAction.values().length; // check if a '*' is used, if so, do not notify for version uncompatibility
         HandlerList.unregisterAll(plugin);
+        if (stabTask != null) {
+            stabTask.cancel();
+            stabTask = null;
+        }
+        if (stabPacketHook != null) {
+            stabPacketHook.run();
+            stabPacketHook = null;
+        }
         activated = 0;
 
         // Registering listeners, only if action is used
@@ -1048,6 +1090,99 @@ public final class BanListener {
                         e.setResult(null);
                     }
                 }, priority.contains(BanAction.SMITH));
+            }
+        }
+
+        if (blacklist.contains(BanAction.STAB) || whitelist) {
+            // The spear jab (left click) is sent as a dedicated packet (player action STAB), handled by the server
+            // without any cancellable Bukkit event. The server refuses the jab if the attack is not fully charged
+            // (spears have a minimum attack charge of 1.0), so we keep the attack charge of players holding a
+            // banned spear at zero. As the lunge enchantment is applied by the jab, this also blocks the lunge.
+            Method resetCooldown = null;
+            try {
+                resetCooldown = Player.class.getMethod("resetCooldown"); // Paper only
+            } catch (final NoSuchMethodException ignored) {
+            }
+
+            if (resetCooldown == null) {
+                if (!all && !whitelist) {
+                    sender.sendMessage(Chat.color("&cThe '&estab&c' action requires a Paper (or fork) server."));
+                }
+            } else {
+                final Method finalResetCooldown = resetCooldown;
+                final Map<UUID, StabCache> stabCache = new HashMap<>();
+                // Players currently holding a banned spear, also read by the packet hook (network threads)
+                final Set<UUID> stabLocked = ConcurrentHashMap.newKeySet();
+                stabTask = plugin.getServer().getScheduler().runTaskTimer(plugin, () -> {
+                    final int tick = ++stabTicks;
+                    for (final Player p : plugin.getServer().getOnlinePlayers()) {
+                        final ItemStack item = p.getInventory().getItemInMainHand();
+                        if (!isSpear(item) || !api.isBanned(p.getWorld(), item, BanAction.STAB)) {
+                            stabCache.remove(p.getUniqueId());
+                            stabLocked.remove(p.getUniqueId());
+                            continue;
+                        }
+
+                        // Full check (permissions, gamemode, region...), cached for one second
+                        StabCache cache = stabCache.get(p.getUniqueId());
+                        if (cache == null || cache.expireTick < tick || !cache.item.equals(item)) {
+                            cache = new StabCache(item.clone(),
+                                    api.isBanned(p, item, false, BanAction.STAB),
+                                    tick + 20);
+                            stabCache.put(p.getUniqueId(), cache);
+                        }
+
+                        if (cache.banned) {
+                            stabLocked.add(p.getUniqueId());
+                            try {
+                                finalResetCooldown.invoke(p);
+                            } catch (final Exception ignored) {
+                            }
+                        } else {
+                            stabLocked.remove(p.getUniqueId());
+                        }
+                    }
+                }, 1L, 1L);
+
+                registerEvent(PlayerQuitEvent.class, (li, event) -> {
+                    final UUID uuid = ((PlayerQuitEvent) event).getPlayer().getUniqueId();
+                    stabCache.remove(uuid);
+                    stabLocked.remove(uuid);
+                }, priority.contains(BanAction.STAB));
+
+                // PacketEvents build only: cancelling the jab packet and sending the ban message on click
+                if (plugin.getServer().getPluginManager().isPluginEnabled("packetevents")) {
+                    try {
+                        final Class<?> hook = Class.forName("fr.andross.banitem.utils.hooks.PacketEventsStabHook");
+                        stabPacketHook = (Runnable) hook.getMethod("register", BanItem.class, Set.class)
+                                .invoke(null, plugin, stabLocked);
+                    } catch (final ClassNotFoundException ignored) {
+                        // build without packetevents
+                    } catch (final Exception e) {
+                        plugin.getUtils().sendMessage(sender, "&cUnable to hook into packetevents for the '&estab&c' action: " + e);
+                    }
+                }
+            }
+
+            // Paper 26+: the lunge itself has a cancellable event
+            try {
+                final Class<? extends Event> lungeEvent = Class.forName("io.papermc.paper.event.entity.EntityLungeEvent").asSubclass(Event.class);
+                registerEvent(lungeEvent, (li, event) -> {
+                    if (!lungeEvent.isInstance(event)) {
+                        return;
+                    }
+                    final org.bukkit.entity.Entity entity = ((org.bukkit.event.entity.EntityEvent) event).getEntity();
+                    if (!(entity instanceof Player)) {
+                        return;
+                    }
+                    final Player p = (Player) entity;
+                    final ItemStack item = p.getInventory().getItemInMainHand();
+                    if (!Utils.isNullOrAir(item) && api.isBanned(p, item, true, BanAction.STAB)) {
+                        ((org.bukkit.event.Cancellable) event).setCancelled(true);
+                    }
+                }, priority.contains(BanAction.STAB));
+            } catch (final ClassNotFoundException ignored) {
+                // MC < 26
             }
         }
 

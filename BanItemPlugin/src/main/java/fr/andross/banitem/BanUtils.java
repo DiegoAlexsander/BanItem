@@ -403,7 +403,7 @@ public final class BanUtils {
                             @Nullable final List<String> messages) {
         if (messages != null && !messages.isEmpty()) {
             // Checking action cooldown, to prevent spam
-            if (action == BanAction.PICKUP || action == BanAction.HOLD || action == BanAction.SMITH) {
+            if (action == BanAction.PICKUP || action == BanAction.HOLD || action == BanAction.SMITH || action == BanAction.STAB) {
                 // Adding in cooldown
                 if (!messagesCooldown.containsKey(player.getUniqueId())) {
                     messagesCooldown.put(player.getUniqueId(), System.currentTimeMillis());

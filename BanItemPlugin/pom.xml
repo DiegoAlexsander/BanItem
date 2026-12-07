@@ -13,7 +13,7 @@
 
     <build>
         <directory>../target</directory>
-        <finalName>BanItem-${project.parent.version}</finalName>
+        <finalName>BanItem-${project.parent.version}${banitem.classifier}</finalName>
         <resources>
             <resource>
                 <targetPath>.</targetPath>
@@ -135,5 +135,57 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.source>1.8</maven.compiler.source>
         <maven.compiler.target>1.8</maven.compiler.target>
+        <!-- Empty by default: the 'packetevents' profile fills them -->
+        <banitem.classifier></banitem.classifier>
+        <banitem.softdepend.extra></banitem.softdepend.extra>
     </properties>
+
+    <profiles>
+        <!-- Build with packetevents as optional dependency (stab action: jab packet blocked + message on click).
+             Usage: mvn clean package -P packetevents  ->  target/BanItem-<version>-packetevents.jar -->
+        <profile>
+            <id>packetevents</id>
+            <properties>
+                <banitem.classifier>-packetevents</banitem.classifier>
+                <banitem.softdepend.extra>, packetevents</banitem.softdepend.extra>
+            </properties>
+            <repositories>
+                <repository>
+                    <id>codemc-releases</id>
+                    <url>https://repo.codemc.io/repository/maven-releases/</url>
+                </repository>
+            </repositories>
+            <dependencies>
+                <dependency>
+                    <groupId>com.github.retrooper</groupId>
+                    <artifactId>packetevents-api</artifactId>
+                    <version>2.14.0</version>
+                    <scope>provided</scope>
+                </dependency>
+            </dependencies>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.codehaus.mojo</groupId>
+                        <artifactId>build-helper-maven-plugin</artifactId>
+                        <version>3.6.0</version>
+                        <executions>
+                            <execution>
+                                <id>add-packetevents-source</id>
+                                <phase>generate-sources</phase>
+                                <goals>
+                                    <goal>add-source</goal>
+                                </goals>
+                                <configuration>
+                                    <sources>
+                                        <source>src/packetevents/java</source>
+                                    </sources>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>
